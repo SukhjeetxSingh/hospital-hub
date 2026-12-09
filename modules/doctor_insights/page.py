@@ -1,20 +1,10 @@
-"""Doctor Insights page for the AMH Hub - protected by the HUB password only (no extra password)."""
+"""Doctor Insights page. Protected by the hub password in app.py - no extra password here."""
 import streamlit as st
 
-from hub import auth
 from .engine import ALL_CATEGORIES, MASTER_RAW, build_insights
-
-# >>> Use EXACTLY the same gate call as modules/daily/page.py (same flag + same secret) <<<
-HUB_FLAG = "hub_ok"
-HUB_SECRET = "HUB_PASSWORD"
-HUB_TITLE = "AMH Reports Hub"
-HUB_PROMPT = "Hub password"
 
 
 def render():
-    if not auth.gate(HUB_FLAG, HUB_SECRET, HUB_TITLE, HUB_PROMPT):
-        st.stop()
-
     st.title("📊 Doctor Insights")
     st.caption("OPD + IPD registers and Bill Status -> one Excel workbook with a sheet per doctor, "
                "tick-box filters (SELF / Company / External doctor ...) and a summary.")
