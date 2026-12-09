@@ -1,10 +1,12 @@
-"""AMH Hub – one password for the hub, a second password for Company Revenue, a third for Doctor fees."""
+"""AMH Hub – one password for the hub, a second password for Company Revenue, a third for Doctor fees.
+Doctor insights uses the hub password only."""
 import streamlit as st
 
 from hub import auth
 from modules.daily.page import render as daily_render
 from modules.finance.page import render as finance_render
 from modules.doctor_fees.page import render as fees_render
+from modules.doctor_insights.page import render as insights_render
 
 st.set_page_config(page_title="AMH Reports Hub", page_icon="🏥", layout="wide")
 
@@ -41,6 +43,12 @@ REQUIRED_FILES = {
         ("BStatus.xlsx", "Bill Status register (gives the doctor for IPD bills)", "name must contain BStatus (or Bill)"),
         ("Anaesthetist list .xlsx", "OPTIONAL: anaesthetist per patient (IPD No. / Bill No. / Patient + Doctor columns)", "name must contain ANAES"),
     ],
+    "insights": [
+        ("OPD3C_Summary.xlsx", "OPD - 3C Register (summary, one row per bill)", "uploaded in its own box - any name"),
+        ("IPD3C_Summary.xlsx", "IPD - 3C Register (summary, one row per bill)", "uploaded in its own box - any name"),
+        ("BStatus.xlsx", "Bill Status register for the SAME dates (gives the doctor for IPD bills)",
+         "uploaded in its own box - any name"),
+    ],
 }
 FILE_NOTES = {
     "daily": "Upload all six files together. Keep them as .xlsx (DailySmr stays .xls); no need to open them in Google Sheets. "
@@ -49,6 +57,8 @@ FILE_NOTES = {
                "File names do not matter. The master salary list is saved inside the notebook (Cell 3b); "
                "its type column must be exactly Doctor, Nurse or Staff.",
     "fees": "Upload one month's files at a time. Keep the words OPD / IPD / BStatus / ANAES in the names. ",
+    "insights": "Upload each file in its own box. Export all three for the same date range, otherwise IPD bills "
+                "cannot be matched to a doctor.",
 }
 
 
@@ -62,7 +72,7 @@ def files_box(key):
 def home():
     st.title("🏥 AMH Reports Hub")
     st.write("Choose a tool. Files you upload are processed in memory for your session only and are never stored.")
-    a, b, c = st.columns(3)
+    a, b, c, d = st.columns(4)
     with a:
         st.subheader("🗓️ Daily report")
         st.write("Upload the six daily HMS files and download the Excel workbook and one-page PDF.")
@@ -78,14 +88,20 @@ def home():
         st.write("Professional fee statements per doctor, with sharing % and anaesthesia. 🔒 Needs its own password.")
         files_box("fees")
         st.page_link(fees_page, label="Open doctor fees", icon="➡️")
+    with d:
+        st.subheader("📊 Doctor insights")
+        st.write("Per-doctor OPD + IPD workbook split by SELF, company and external doctors, with tick-box filters.")
+        files_box("insights")
+        st.page_link(insights_page, label="Open doctor insights", icon="➡️")
 
 
 home_page = st.Page(home, title="Home", icon="🏠", url_path="home", default=True)
 daily_page = st.Page(daily_render, title="Daily report", icon="🗓️", url_path="daily")
 finance_page = st.Page(finance_render, title="Company revenue", icon="📈", url_path="revenue")
 fees_page = st.Page(fees_render, title="Doctor fees", icon="💰", url_path="doctor-fees")
+insights_page = st.Page(insights_render, title="Doctor insights", icon="📊", url_path="doctor-insights")
 
-pg = st.navigation([home_page, daily_page, finance_page, fees_page])
+pg = st.navigation([home_page, daily_page, finance_page, fees_page, insights_page])
 with st.sidebar:
     if st.button("🔒 Lock the hub"):
         auth.lock_all()
