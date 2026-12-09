@@ -12,7 +12,7 @@ if not auth.gate("hub_ok", "HUB_PASSWORD", "🏥 Amrit Multispeciality Hospital 
     st.stop()
 
 # ----------------------------------------------------------------------------
-# Files each tool needs: (example file name, what it is, how the name is recognised)
+# Files each tool needs: (example file name, what it is, how the file is recognised)
 # ----------------------------------------------------------------------------
 REQUIRED_FILES = {
     "daily": [
@@ -26,10 +26,14 @@ REQUIRED_FILES = {
          "name must contain Collection"),
     ],
     "finance": [
-        ("MasterFY26-27.xlsx", "Tally master / ledger export, current year (FY 2026-27)", "name as shown"),
-        ("MasterFY25-26.xlsx", "Tally master / ledger export, previous year (FY 2025-26)", "name as shown"),
-        ("TallyFY2026-2027.xlsx", "Tally full ledger export with narrations, FY 2026-27", "name as shown"),
-        ("TallyFY25-26.xls", "Tally corrected export with amounts, FY 2025-26", "name as shown"),
+        ("Tally export, previous year (e.g. FY25-26) .xls / .xlsx",
+         "Tally ledger-voucher export, one file per financial year. Export with narrations for the richest results",
+         "any name - recognised by content"),
+        ("Tally export, current year (e.g. FY26-27) .xls / .xlsx",
+         "Tally ledger-voucher export for the current financial year",
+         "any name - recognised by content"),
+        ("OPD 3C register .xlsx", "Every OPD bill with doctor, fee and user", "any name - recognised by content"),
+        ("IPD admission list .xlsx", "Every admission with doctor, ward, bill and stay", "any name - recognised by content"),
     ],
     "fees": [
         ("OPD3C_ItemWise.xlsx", "OPD - 3C Register (item-wise)", "name must contain OPD"),
@@ -41,7 +45,9 @@ REQUIRED_FILES = {
 FILE_NOTES = {
     "daily": "Upload all six files together. Keep them as .xlsx (DailySmr stays .xls); no need to open them in Google Sheets. "
              "A browser copy suffix such as (1) is fine.",
-    "finance": "Upload all four files together.",
+    "finance": "Select all files together (one Tally export per financial year, plus the OPD and IPD files). "
+               "File names do not matter. The master salary list is saved inside the notebook (Cell 3b); "
+               "its type column must be exactly Doctor, Nurse or Staff.",
     "fees": "Upload one month's files at a time. Keep the words OPD / IPD / BStatus / ANAES in the names. "
             "These are the 3C registers, a different export from the Daily report's item-wise files.",
 }
