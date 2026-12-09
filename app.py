@@ -48,8 +48,7 @@ FILE_NOTES = {
     "finance": "Select all files together (one Tally export per financial year, plus the OPD and IPD files). "
                "File names do not matter. The master salary list is saved inside the notebook (Cell 3b); "
                "its type column must be exactly Doctor, Nurse or Staff.",
-    "fees": "Upload one month's files at a time. Keep the words OPD / IPD / BStatus / ANAES in the names. "
-            "These are the 3C registers, a different export from the Daily report's item-wise files.",
+    "fees": "Upload one month's files at a time. Keep the words OPD / IPD / BStatus / ANAES in the names. ",
 }
 
 
