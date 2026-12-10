@@ -1,4 +1,4 @@
-"""Doctor Insights engine: OPD + IPD + BStatus -> per-doctor Excel workbook (tick-box filters)."""
+"""Doctor Insights engine: OPD + IPD + BStatus -> per-doctor Excel workbook (master-controlled tick-box filters)."""
 import difflib
 import re
 from io import BytesIO
@@ -8,7 +8,6 @@ import pandas as pd
 from openpyxl.formatting.rule import FormulaRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter as CL
-from openpyxl.worksheet.datavalidation import DataValidation
 
 ALL_CATEGORIES = ["SELF", "COMPANY", "EXTERNAL DOCTOR", "INTERNAL DOCTOR", "UNSPECIFIED"]
 TYPES = ["OPD", "IPD"]
@@ -87,7 +86,6 @@ def doc_key(name):
 
 
 def split_docs(raw):
-    """'DR.AMRIT KAUR / DR.ADIL MEVAWALA' -> ['DR.AMRIT KAUR', 'DR.ADIL MEVAWALA']"""
     parts = [p.strip() for p in DOC_SPLIT.split(str(raw or ""))]
     return [p for p in parts if doc_key(p)]
 
@@ -221,8 +219,18 @@ def flat(p):
     return p.reset_index().rename(columns={"index": "Doctor"})
 
 
+def add_total(df, label_col, sum_cols, label="GRAND TOTAL"):
+    row = {c: "" for c in df.columns}
+    row[label_col] = label
+    for c in sum_cols:
+        row[c] = df[c].sum()
+    return pd.concat([df, pd.DataFrame([row])], ignore_index=True)
+
+
 # ---------------------------------------------------------------- register sheets
-def write_register(wb, sheet_name, heading, g, with_doctor, default_cats):
+def write_register(wb, sheet_name, heading, g, with_doctor, default_cats, master_ctrl=None):
+    """master_ctrl=None -> this IS the master sheet (real tick cells). Otherwise filters follow master_ctrl."""
+    is_master = master_ctrl is None
     ws = wb.create_sheet(sheet_name[:31])
     ws.sheet_view.showGridLines = False
     g = g.sort_values((["Doctor"] if with_doctor else []) + ["Date", "Type"]).reset_index(drop=True)
@@ -253,37 +261,49 @@ def write_register(wb, sheet_name, heading, g, with_doctor, default_cats):
         c.alignment = Alignment(horizontal="center", vertical="center")
 
     groups = [list(a) for a in np.array_split(np.arange(1, nc + 1), 5)]
-    tick_cells = {}
+    ctrl = {}
+    green = PatternFill(start_color="D1FAE5", end_color="D1FAE5", fill_type="solid")
+    grey = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
 
     def tick(row, grp, name, on):
         a, b = int(grp[0]), int(grp[-1])
-        if b > a:
-            ws.merge_cells(start_row=row, start_column=a, end_row=row, end_column=b)
-        c = ws.cell(row=row, column=a, value=f"{ON if on else OFF} {name}")
-        c.font = Font(name="Arial", size=10, bold=True)
-        c.alignment = Alignment(horizontal="center", vertical="center")
-        dv = DataValidation(type="list", formula1=f'"{ON} {name},{OFF} {name}"', allow_blank=False,
-                            showErrorMessage=True, errorTitle="Tick box", error="Pick the ☑ or ☐ option")
-        ws.add_data_validation(dv)
-        dv.add(c.coordinate)
-        ref = f"${CL(a)}${row}"
-        ws.conditional_formatting.add(c.coordinate, FormulaRule(
-            formula=[f'LEFT({ref},1)="{ON}"'],
-            fill=PatternFill(start_color="D1FAE5", end_color="D1FAE5", fill_type="solid"),
-            font=Font(color="065F46", bold=True)))
-        ws.conditional_formatting.add(c.coordinate, FormulaRule(
-            formula=[f'LEFT({ref},1)="{OFF}"'],
-            fill=PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid"),
-            font=Font(color="64748B", bold=True)))
-        tick_cells[name] = ref
+        state = f"${st[name]}$4"
+        if is_master:
+            box = ws.cell(row=row, column=a, value=bool(on))
+            box.font = Font(name="Arial", size=12, bold=True)
+            box.alignment = Alignment(horizontal="center", vertical="center")
+            ctrl[name] = f"'{MASTER_SHEET_NAME}'!${CL(a)}${row}"
+            ref = f"${CL(a)}${row}"
+            label_val = name
+        else:
+            ref = master_ctrl[name]
+            ws.cell(row=row, column=a).fill = PatternFill("solid", fgColor="F8FAFC")
+            ws.cell(row=row, column=a, value=f'=IF({ref},"{ON}","{OFF}")').alignment = \
+                Alignment(horizontal="center", vertical="center")
+            label_val = name
+        la = a + 1 if b > a else a
+        if b > la:
+            ws.merge_cells(start_row=row, start_column=la, end_row=row, end_column=b)
+        lc = ws.cell(row=row, column=la, value=label_val)
+        lc.font = Font(name="Arial", size=10, bold=True)
+        lc.alignment = Alignment(horizontal="left", vertical="center", indent=1)
+        rng_cells = f"{CL(a)}{row}:{CL(b)}{row}"
+        ws.conditional_formatting.add(rng_cells, FormulaRule(
+            formula=[f"{state}=1"], fill=green, font=Font(color="065F46", bold=True)))
+        ws.conditional_formatting.add(rng_cells, FormulaRule(
+            formula=[f"{state}=0"], fill=grey, font=Font(color="64748B", bold=True)))
+        return ref
 
+    refs = {}
     for i, cat in enumerate(ALL_CATEGORIES):
-        tick(4, groups[i], cat, cat in default_cats)
+        refs[cat] = tick(4, groups[i], cat, cat in default_cats)
     for i, ty in enumerate(TYPES):
-        tick(5, groups[i], ty, True)
+        refs[ty] = tick(5, groups[i], ty, True)
     a, b = int(groups[2][0]), int(groups[4][-1])
     ws.merge_cells(start_row=5, start_column=a, end_row=5, end_column=b)
-    c = ws.cell(row=5, column=a, value="◄ Click a box, choose ☑ to include or ☐ to exclude")
+    note = ("◄ Tick / untick the boxes – every doctor sheet follows these filters" if is_master
+            else f"◄ Filters are controlled from the '{MASTER_SHEET_NAME}' sheet")
+    c = ws.cell(row=5, column=a, value=note)
     c.font = Font(name="Arial", size=9, italic=True, color="64748B")
     c.alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[4].height = 24
@@ -291,7 +311,7 @@ def write_register(wb, sheet_name, heading, g, with_doctor, default_cats):
 
     for i, nm in enumerate(NAMES):
         ws.cell(row=3, column=s0 + i, value=nm)
-        ws.cell(row=4, column=s0 + i, value=f'=IF(LEFT({tick_cells[nm]},1)="{ON}",1,0)')
+        ws.cell(row=4, column=s0 + i, value=f"=IF({refs[nm]},1,0)")
     cat_names = f"${st[ALL_CATEGORIES[0]]}$3:${st[ALL_CATEGORIES[-1]]}$3"
     cat_state = f"${st[ALL_CATEGORIES[0]]}$4:${st[ALL_CATEGORIES[-1]]}$4"
     typ_names = f"${st[TYPES[0]]}$3:${st[TYPES[-1]]}$3"
@@ -367,17 +387,31 @@ def write_register(wb, sheet_name, heading, g, with_doctor, default_cats):
         fill=PatternFill(start_color=ZEBRA, end_color=ZEBRA, fill_type="solid"), border=Border(bottom=thin)))
     ws.conditional_formatting.add(area, FormulaRule(formula=[f'${src}{first}<>""'], border=Border(bottom=thin)))
 
+    gt = last + 1
+    ws.merge_cells(start_row=gt, start_column=1, end_row=gt, end_column=nc - 3)
+    c = ws.cell(row=gt, column=1, value="GRAND TOTAL (filtered rows)")
+    c.alignment = Alignment(horizontal="right", vertical="center")
+    for j in range(1, nc + 1):
+        cell = ws.cell(row=gt, column=j)
+        cell.font = Font(name="Arial", size=11, bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor=NAVY)
+    for j in range(nc - 2, nc + 1):
+        col = CL(j)
+        cell = ws.cell(row=gt, column=j, value=f"=SUM({col}{first}:{col}{last})")
+        cell.number_format = INR
+        cell.alignment = Alignment(horizontal="right", vertical="center")
+    ws.row_dimensions[gt].height = 24
+
     for col in range(c0, s0 + 13):
         ws.column_dimensions[CL(col)].hidden = True
     ws.freeze_panes = ws.cell(row=first, column=1)
-    return ws.title
+    return ws.title, ctrl
 
 
 # ---------------------------------------------------------------- public entry point
 def build_insights(opd_file, ipd_file, bs_file, default_categories=("EXTERNAL DOCTOR",),
                    date_from=None, date_to=None, master_raw=MASTER_RAW, fuzzy=0.85, share_mode="full"):
-    """share_mode: 'full' = every listed doctor gets full amount; 'split' = amount divided equally;
-    'first' = only first listed doctor. Returns (xlsx_bytes, stats_dict)."""
+    """share_mode: 'full' | 'split' | 'first'. Returns (xlsx_bytes, stats_dict)."""
     master = parse_master(master_raw)
     opd, ipd, allx = prepare(opd_file, ipd_file, bs_file, master, fuzzy, share_mode)
 
@@ -390,6 +424,7 @@ def build_insights(opd_file, ipd_file, bs_file, default_categories=("EXTERNAL DO
         raise ValueError("No rows for the master-list doctors in the chosen range.")
 
     agg = dict(Cases=("BillNo", "count"), Total=("Total", "sum"), Discount=("Discount", "sum"), Net=("Net", "sum"))
+    money = ["Cases", "Total", "Discount", "Net"]
     doctor_summary = mx.groupby(["Doctor", "Type", "Category"]).agg(**agg).reset_index()
     pivot_net = (mx.pivot_table(index="Doctor", columns=["Type", "Category"], values="Net", aggfunc="sum",
                                 fill_value=0).reindex(master.Doctor).fillna(0))
@@ -401,11 +436,17 @@ def build_insights(opd_file, ipd_file, bs_file, default_categories=("EXTERNAL DO
                  .groupby(["Doctor", "Category", "RefBy"]).agg(**agg).reset_index()
                  .sort_values(["Doctor", "Net"], ascending=[True, False]))
 
-    no_doc_opd = opd[opd.DocList.map(len) == 0]
-    non_master_opd = no_doc_opd.groupby("DrRaw").size().rename("OPD rows").reset_index()
+    overall = add_total(overall, "Doctor", money)
+    doctor_summary = add_total(doctor_summary, "Doctor", money)
+    referrers = add_total(referrers, "Doctor", money)
+
+    non_master_opd = opd[opd.DocList.map(len) == 0].groupby("DrRaw").size().rename("OPD rows").reset_index()
     ipd_unmatched = ipd[ipd.DocSource == "NOT FOUND"][["Date", "IPDNo", "CaseNo", "BillNo", "Name", "Net"]]
     ipd_non_master = ipd[(ipd.DocSource == "BStatus") & (ipd.DocList.map(len) == 0)][
         ["BillNo", "IPDNo", "Name", "DrRaw", "Net"]]
+    ipd_unmatched_t = add_total(ipd_unmatched, "Name", ["Net"])
+    ipd_non_master_t = add_total(ipd_non_master, "Name", ["Net"])
+    non_master_opd_t = add_total(non_master_opd, "DrRaw", ["OPD rows"])
 
     blocks = [
         ("OVERALL BY DOCTOR", overall),
@@ -421,9 +462,9 @@ def build_insights(opd_file, ipd_file, bs_file, default_categories=("EXTERNAL DO
             df.to_excel(xw, sheet_name="Summary", index=False, startrow=row + 1)
             pos.append((row + 1, title, len(df), len(df.columns)))
             row += len(df) + 4
-        ipd_unmatched.to_excel(xw, sheet_name=REVIEW_SHEETS[0], index=False)
-        ipd_non_master.to_excel(xw, sheet_name=REVIEW_SHEETS[1], index=False)
-        non_master_opd.to_excel(xw, sheet_name=REVIEW_SHEETS[2], index=False)
+        ipd_unmatched_t.to_excel(xw, sheet_name=REVIEW_SHEETS[0], index=False)
+        ipd_non_master_t.to_excel(xw, sheet_name=REVIEW_SHEETS[1], index=False)
+        non_master_opd_t.to_excel(xw, sheet_name=REVIEW_SHEETS[2], index=False)
 
         navy = PatternFill("solid", fgColor=NAVY)
         for ws in xw.book.worksheets:
@@ -435,6 +476,9 @@ def build_insights(opd_file, ipd_file, bs_file, default_categories=("EXTERNAL DO
                 for c in ws[1]:
                     c.font = Font(bold=True, color="FFFFFF")
                     c.fill = navy
+                for c in ws[ws.max_row]:
+                    c.font = Font(bold=True)
+                    c.fill = PatternFill("solid", fgColor="E2E8F0")
 
         ws = xw.book["Summary"]
         ws.sheet_view.showGridLines = False
@@ -445,17 +489,19 @@ def build_insights(opd_file, ipd_file, bs_file, default_categories=("EXTERNAL DO
                 cell.font = Font(bold=True, color="FFFFFF")
                 cell.fill = navy
                 cell.alignment = Alignment(horizontal="center", wrap_text=True)
-            if title.startswith(("NET", "CASES")):
-                for c in range(1, ncols + 1):
-                    ws.cell(row=hdr + 1 + n, column=c).font = Font(bold=True)
+                tot = ws.cell(row=hdr + 1 + n, column=c)
+                tot.font = Font(bold=True)
+                tot.fill = PatternFill("solid", fgColor="E2E8F0")
 
         default_cats = list(default_categories)
-        master_title = write_register(xw.book, MASTER_SHEET_NAME, "ALL DOCTORS", mx, True, default_cats)
+        master_title, ctrl = write_register(xw.book, MASTER_SHEET_NAME, "ALL DOCTORS", mx, True, default_cats)
         doc_titles = []
         for d in master.Doctor:
             g = mx[mx.Doctor == d]
             if len(g):
-                doc_titles.append(write_register(xw.book, d.replace(".", "").strip(), d, g, False, default_cats))
+                t, _ = write_register(xw.book, d.replace(".", "").strip(), d, g, False, default_cats,
+                                      master_ctrl=ctrl)
+                doc_titles.append(t)
 
         order = [master_title] + doc_titles + ["Summary"] + REVIEW_SHEETS
         xw.book._sheets = [xw.book[n] for n in order]
