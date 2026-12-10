@@ -45,6 +45,7 @@ D2R = {"Date": "Date", "Type": "Type", "Doctor": "Doctor", "Case No": "CaseNo", 
        "Discount (₹)": "Discount", "Net (₹)": "Net"}
 TEXT_COLS = {"Type", "Doctor", "Case No", "Bill No", "Patient", "Referred By", "Category"}
 ON, OFF = "☑", "☐"
+DOC_SPLIT = re.compile(r"\s*[/;,&+]\s*|\s+AND\s+", re.I)
 
 
 # ---------------------------------------------------------------- reading
@@ -85,6 +86,12 @@ def doc_key(name):
     return s.replace("NANDANI", "NANDINI")
 
 
+def split_docs(raw):
+    """'DR.AMRIT KAUR / DR.ADIL MEVAWALA' -> ['DR.AMRIT KAUR', 'DR.ADIL MEVAWALA']"""
+    parts = [p.strip() for p in DOC_SPLIT.split(str(raw or ""))]
+    return [p for p in parts if doc_key(p)]
+
+
 def parse_master(master_raw):
     rows = []
     for line in master_raw.splitlines():
@@ -99,7 +106,7 @@ def parse_master(master_raw):
 
 
 # ---------------------------------------------------------------- data
-def prepare(opd_file, ipd_file, bs_file, master, fuzzy=0.85):
+def prepare(opd_file, ipd_file, bs_file, master, fuzzy=0.85, share_mode="full"):
     mkeys = dict(zip(master.key, master.Doctor))
 
     def match_master(name):
@@ -111,6 +118,14 @@ def prepare(opd_file, ipd_file, bs_file, master, fuzzy=0.85):
         best = difflib.get_close_matches(k, list(mkeys), n=1, cutoff=fuzzy)
         return mkeys[best[0]] if best else None
 
+    def match_all(raw):
+        out = []
+        for p in split_docs(raw):
+            m = match_master(p)
+            if m and m not in out:
+                out.append(m)
+        return out
+
     opd = read_report(opd_file, ("Sr.",))
     opd = opd[pd.to_numeric(opd["Sr."], errors="coerce").notna()].copy()
     opd = opd.rename(columns={"Case #": "CaseNo", "V.Ref.No.": "BillNo", "Dr. Name": "DrRaw", "Ref.By": "RefBy"})
@@ -119,7 +134,7 @@ def prepare(opd_file, ipd_file, bs_file, master, fuzzy=0.85):
     opd["Date"] = pd.to_datetime(opd["Date"], dayfirst=True, errors="coerce")
     for c in ("Total", "Discount", "Net"):
         opd[c] = _num(opd[c])
-    opd["Doctor"] = opd["DrRaw"].map(match_master)
+    opd["DocList"] = opd["DrRaw"].map(match_all)
     opd["Type"] = "OPD"
 
     bs = read_report(bs_file, ("Type",))
@@ -128,7 +143,7 @@ def prepare(opd_file, ipd_file, bs_file, master, fuzzy=0.85):
     bs["BillNo"] = _txt(bs["Bill No."])
     bs["IPDNo"] = _txt(bs["IPD No."]) if "IPD No." in bs.columns else ""
     bs["DrRaw"] = _txt(bs[doc_col])
-    bs["Doctor"] = bs["DrRaw"].map(match_master)
+    bs["DocList"] = bs["DrRaw"].map(match_all)
 
     ipd = read_report(ipd_file, ("Sr.",))
     ipd = ipd[pd.to_numeric(ipd["Sr."], errors="coerce").notna()].copy()
@@ -140,35 +155,34 @@ def prepare(opd_file, ipd_file, bs_file, master, fuzzy=0.85):
         ipd[c] = _num(ipd[c])
     ipd["Type"] = "IPD"
 
-    by_bill = bs[bs.BillNo != ""].drop_duplicates("BillNo").set_index("BillNo")[["DrRaw", "Doctor"]]
-    by_ipd = bs[bs.IPDNo != ""].drop_duplicates("IPDNo").set_index("IPDNo")[["DrRaw", "Doctor"]]
+    by_bill = bs[bs.BillNo != ""].drop_duplicates("BillNo").set_index("BillNo")[["DrRaw", "DocList"]]
+    by_ipd = bs[bs.IPDNo != ""].drop_duplicates("IPDNo").set_index("IPDNo")[["DrRaw", "DocList"]]
 
-    def lookup(r):
-        for tbl, key in ((by_bill, r.BillNo), (by_ipd, r.IPDNo)):
+    def lookup(bill, ipdno):
+        for tbl, key in ((by_bill, bill), (by_ipd, ipdno)):
             if key and key in tbl.index:
-                return tbl.loc[key, "DrRaw"], tbl.loc[key, "Doctor"], "BStatus"
-        return "", None, "NOT FOUND"
+                return tbl.at[key, "DrRaw"], list(tbl.at[key, "DocList"]), "BStatus"
+        return "", [], "NOT FOUND"
 
-    if len(ipd):
-        ipd[["DrRaw", "Doctor", "DocSource"]] = ipd.apply(lookup, axis=1, result_type="expand")
-    else:
-        ipd["DrRaw"], ipd["Doctor"], ipd["DocSource"] = "", None, ""
+    res = [lookup(b, i) for b, i in zip(ipd["BillNo"], ipd["IPDNo"])]
+    ipd["DrRaw"] = [x[0] for x in res]
+    ipd["DocList"] = pd.Series([x[1] for x in res], index=ipd.index, dtype=object)
+    ipd["DocSource"] = [x[2] for x in res]
 
     case_ref = opd[opd.CaseNo != ""].drop_duplicates("CaseNo").set_index("CaseNo")["RefBy"]
 
-    def ipd_ref(r):
-        ref = case_ref.get(r.CaseNo, "")
+    def ipd_ref(case, company):
+        ref = case_ref.get(case, "")
         if ref:
             return ref, "OPD case link"
-        comp = r.Company.upper()
+        comp = company.upper()
         if comp == "GENERAL":
             return "SELF", "IPD Company (GENERAL)"
-        return (r.Company, "IPD Company column") if comp else ("", "Not available")
+        return (company, "IPD Company column") if comp else ("", "Not available")
 
-    if len(ipd):
-        ipd[["RefBy", "RefSource"]] = ipd.apply(ipd_ref, axis=1, result_type="expand")
-    else:
-        ipd["RefBy"], ipd["RefSource"] = "", ""
+    rr = [ipd_ref(c, comp) for c, comp in zip(ipd["CaseNo"], ipd["Company"])]
+    ipd["RefBy"] = [x[0] for x in rr]
+    ipd["RefSource"] = [x[1] for x in rr]
 
     def categorise(ref):
         r = str(ref or "").strip().upper()
@@ -180,11 +194,22 @@ def prepare(opd_file, ipd_file, bs_file, master, fuzzy=0.85):
             return "INTERNAL DOCTOR" if match_master(r) else "EXTERNAL DOCTOR"
         return "COMPANY"
 
-    fields = ["Type", "Date", "CaseNo", "BillNo", "Name", "DrRaw", "Doctor", "RefBy", "RefSource",
+    fields = ["Type", "Date", "CaseNo", "BillNo", "Name", "DrRaw", "DocList", "RefBy", "RefSource",
               "Total", "Discount", "Net"]
     allx = pd.concat([opd.reindex(columns=fields), ipd.reindex(columns=fields)], ignore_index=True)
+    allx["DocList"] = allx["DocList"].map(lambda x: x if isinstance(x, list) else [])
     allx["Category"] = allx["RefBy"].map(categorise)
     allx["RefBy"] = allx["RefBy"].fillna("").str.upper().str.replace(r"^DR\s*\.?\s*", "DR. ", regex=True)
+
+    if share_mode == "first":
+        allx["DocList"] = allx["DocList"].map(lambda l: l[:1])
+    elif share_mode == "split":
+        n = allx["DocList"].map(len).clip(lower=1)
+        for c in ("Total", "Discount", "Net"):
+            allx[c] = allx[c] / n
+
+    allx["Doctor"] = allx["DocList"].map(lambda l: l if l else [None])
+    allx = allx.explode("Doctor").reset_index(drop=True)
     return opd, ipd, allx
 
 
@@ -350,10 +375,11 @@ def write_register(wb, sheet_name, heading, g, with_doctor, default_cats):
 
 # ---------------------------------------------------------------- public entry point
 def build_insights(opd_file, ipd_file, bs_file, default_categories=("EXTERNAL DOCTOR",),
-                   date_from=None, date_to=None, master_raw=MASTER_RAW, fuzzy=0.85):
-    """Returns (xlsx_bytes, stats_dict)."""
+                   date_from=None, date_to=None, master_raw=MASTER_RAW, fuzzy=0.85, share_mode="full"):
+    """share_mode: 'full' = every listed doctor gets full amount; 'split' = amount divided equally;
+    'first' = only first listed doctor. Returns (xlsx_bytes, stats_dict)."""
     master = parse_master(master_raw)
-    opd, ipd, allx = prepare(opd_file, ipd_file, bs_file, master, fuzzy)
+    opd, ipd, allx = prepare(opd_file, ipd_file, bs_file, master, fuzzy, share_mode)
 
     mx = allx[allx.Doctor.notna()].copy()
     if date_from:
@@ -375,9 +401,11 @@ def build_insights(opd_file, ipd_file, bs_file, default_categories=("EXTERNAL DO
                  .groupby(["Doctor", "Category", "RefBy"]).agg(**agg).reset_index()
                  .sort_values(["Doctor", "Net"], ascending=[True, False]))
 
-    non_master_opd = opd[opd.Doctor.isna()].groupby("DrRaw").size().rename("OPD rows").reset_index()
+    no_doc_opd = opd[opd.DocList.map(len) == 0]
+    non_master_opd = no_doc_opd.groupby("DrRaw").size().rename("OPD rows").reset_index()
     ipd_unmatched = ipd[ipd.DocSource == "NOT FOUND"][["Date", "IPDNo", "CaseNo", "BillNo", "Name", "Net"]]
-    ipd_non_master = ipd[(ipd.DocSource == "BStatus") & ipd.Doctor.isna()][["BillNo", "IPDNo", "Name", "DrRaw", "Net"]]
+    ipd_non_master = ipd[(ipd.DocSource == "BStatus") & (ipd.DocList.map(len) == 0)][
+        ["BillNo", "IPDNo", "Name", "DrRaw", "Net"]]
 
     blocks = [
         ("OVERALL BY DOCTOR", overall),
