@@ -2,7 +2,7 @@
 Doctor insights uses the hub password only."""
 import streamlit as st
 
-from hub import auth
+from hub import auth, shared_files
 from modules.daily.page import render as daily_render
 from modules.finance.page import render as finance_render
 from modules.doctor_fees.page import render as fees_render
@@ -18,8 +18,8 @@ if not auth.gate("hub_ok", "HUB_PASSWORD", "🏥 Amrit Multispeciality Hospital 
 # ----------------------------------------------------------------------------
 REQUIRED_FILES = {
     "daily": [
-        ("OPD_Itemwise.xlsx", "OPD item-wise register", "name must contain OPD_Itemwise"),
-        ("IPD_ItemWise.xlsx", "IPD item-wise register", "name must contain IPD_ItemWise"),
+        ("OPD3C_ItemWise.xlsx", "OPD - 3C Register (item-wise) - same export as Doctor fees", "name must be OPD3C_ItemWise"),
+        ("IPD3C_ItemWise.xlsx", "IPD - 3C Register (item-wise) - same export as Doctor fees", "name must be IPD3C_ItemWise"),
         ("BStatus.xlsx", "Bill status register", "name must contain BStatus"),
         ("IPDList.xlsx", "Indoor Patient List (current admissions)", "name must contain IPDList"),
         ("DailySmr.xls", "Pharmacy daily summary (keep as downloaded)", "name must contain DailySmr"),
@@ -44,8 +44,8 @@ REQUIRED_FILES = {
         ("Anaesthetist list .xlsx", "OPTIONAL: anaesthetist per patient (IPD No. / Bill No. / Patient + Doctor columns)", "name must contain ANAES"),
     ],
     "insights": [
-        ("OPD3C_Summary.xlsx", "OPD - 3C Register (summary, one row per bill)", "uploaded in its own box - any name"),
-        ("IPD3C_Summary.xlsx", "IPD - 3C Register (summary, one row per bill)", "uploaded in its own box - any name"),
+        ("OPD3C_Summary.xlsx", "OPD - 3C Register (summary). Not needed if the item-wise file was already uploaded in Daily report or Doctor fees", "uploaded in its own box - any name"),
+        ("IPD3C_Summary.xlsx", "IPD - 3C Register (summary). Not needed if the item-wise file was already uploaded in Daily report or Doctor fees", "uploaded in its own box - any name"),
         ("BStatus.xlsx", "Bill Status register for the SAME dates (gives the doctor for IPD bills)",
          "uploaded in its own box - any name"),
     ],
@@ -57,7 +57,7 @@ FILE_NOTES = {
                "File names do not matter. The master salary list is saved inside the notebook (Cell 3b); "
                "its type column must be exactly Doctor, Nurse or Staff.",
     "fees": "Upload one month's files at a time. Keep the words OPD / IPD / BStatus / ANAES in the names. ",
-    "insights": "Upload each file in its own box. Export all three for the same date range, otherwise IPD bills "
+    "insights": "Runs with no upload if Daily report or Doctor fees was used first in this session. Otherwise upload each file in its own box. Export all three for the same date range, otherwise IPD bills "
                 "cannot be matched to a doctor.",
 }
 
@@ -105,5 +105,7 @@ pg = st.navigation([home_page, daily_page, finance_page, fees_page, insights_pag
 with st.sidebar:
     if st.button("🔒 Lock the hub"):
         auth.lock_all()
+        shared_files.clear()
         st.rerun()
+    shared_files.sidebar_status()
 pg.run()
