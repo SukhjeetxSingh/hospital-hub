@@ -1,8 +1,9 @@
-"""Daily report page (hub password only)."""
+"""Daily report page (hub password only). Files uploaded here are shared with Doctor fees and Doctor insights."""
 import datetime as dt
 
 import streamlit as st
 
+from hub import shared_files as sf
 from modules.daily import runner
 
 
@@ -11,16 +12,16 @@ def render():
     st.caption("Upload today's six HMS files. They are processed in memory for this session only – nothing is saved. "
                "The workbook lists patient names, so share the downloads only with people who should see them.")
 
-    files = st.file_uploader("OPD item-wise, IPD item-wise, Bill status, Indoor patient list, Pharmacy summary, Collection register",
-                             type=["xls", "xlsx"], accept_multiple_files=True, key="daily_files")
+    ups = st.file_uploader("OPD item-wise, IPD item-wise, Bill status, Indoor patient list, Pharmacy summary, "
+                           "Collection register (files already loaded in another tool don't need uploading again)",
+                           type=["xls", "xlsx"], accept_multiple_files=True, key=sf.uploader_key("daily"))
+    unknown = [n for n, role in sf.register(ups, "Daily report") if role is None]
+    if unknown:
+        st.warning("Not recognised (check the file name): " + ", ".join(unknown))
 
-    if files:
-        found = runner.match_roles([f.name for f in files])
-        for role, label in runner.ROLE_LABELS.items():
-            st.write(("✅ " if found.get(role) else "❌ ") + label + (f" → {found[role]}" if found.get(role) else " – not found"))
-        ready = all(found.values())
-    else:
-        ready = False
+    missing = sf.panel("daily")
+    files = sf.files_for("daily")
+    ready = not missing
 
     c1, c2, c3 = st.columns(3)
     pdf_ok = runner.pdf_available()
@@ -36,7 +37,7 @@ def render():
             bar.progress(min((i + 1) / n, 1.0), text=title)
 
         try:
-            res = runner.run({f.name: f.getvalue() for f in files}, want_pdf=want_pdf,
+            res = runner.run(files, want_pdf=want_pdf,
                              pdf_date=pdf_day.strftime("%d/%m/%Y"), pdf_charts=pdf_charts, progress=tick)
         except Exception as e:
             bar.empty()
@@ -48,7 +49,8 @@ def render():
 
     res = st.session_state.get("daily_res")
     if res:
-        st.success("Daily report ready")
+        st.success("Daily report ready. Doctor insights can now be built for the same dates without uploading "
+                   "anything; Doctor fees already has the OPD, IPD and Bill Status files.")
         d1, d2 = st.columns(2)
         d1.download_button("⬇️ Download Excel workbook", res["xlsx"], file_name="AMH_Daily_Reports.xlsx",
                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -56,7 +58,9 @@ def render():
             d2.download_button("⬇️ Download one-page PDF", res["pdf"], file_name=res["pdf_name"], mime="application/pdf")
         with st.expander("Build log and warnings"):
             st.code(res["log"] or "(empty)")
-        if st.button("🗑️ Clear my data"):
+        if st.button("🗑️ Clear my data", help="Removes the report and every uploaded file, in all tools"):
             st.session_state.pop("daily_res", None)
-            st.session_state.pop("daily_files", None)
+            sf.clear()
+            for tool in sf.TOOL_ROLES:
+                st.session_state[f"sf_gen_{tool}"] = st.session_state.get(f"sf_gen_{tool}", 0) + 1
             st.rerun()
